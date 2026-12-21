@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Twiggy Genie — Order Food Safely over MCP</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23e85d2a'/%3E%3Ctext x='16' y='21' font-family='sans-serif' font-size='14' font-weight='700' text-anchor='middle' fill='white'%3ETG%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">TG</div>
+      <div>
+        <h1>Twiggy Genie</h1>
+        <p class="subtitle">MCP-powered food ordering with server-side guardrails</p>
+      </div>
+    </div>
+    <div class="header-right">
+      <span id="profileBadge" class="badge hidden"></span>
+      <button id="authBtn" class="btn btn-secondary">Sign In / Profile</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel chat-panel">
+      <div class="panel-header">
+        <h2>Genie Chat</h2>
+        <span class="pill" id="modePill">Deterministic · Real /mcp</span>
+      </div>
+      <div id="messages" class="messages">
+        <div class="msg assistant">
+          <div class="msg-body rich">Welcome to <strong>Twiggy Genie</strong>! Create a quick profile or sign in to start ordering. Try:<ul><li>“order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian”</li><li>“get me a light jain lunch”</li><li>“make it two” / “swap it for something less spicy”</li></ul></div>
+        </div>
+      </div>
+      <div class="quick-prompts">
+        <button class="chip" data-prompt="order something spicy under 300 that arrives in 30 minutes, no peanuts">Spicy &lt; ₹300</button>
+        <button class="chip" data-prompt="something nice">Ambiguous test</button>
+        <button class="chip" data-prompt="make it two">Make it two</button>
+        <button class="chip" data-prompt="preview order">Preview order</button>
+        <button class="chip" data-prompt="yes">Confirm (yes)</button>
+      </div>
+      <form id="chatForm" class="chat-input">
+        <input id="chatInput" type="text" placeholder="Tell Genie what you want to eat..." autocomplete="off" required />
+        <button type="submit" class="btn btn-primary">Send</button>
+      </form>
+    </section>
+
+    <aside class="sidebar">
+      <section class="panel cart-panel">
+        <div class="panel-header">
+          <h2>Live Cart</h2>
+          <span id="cartCount" class="badge">0 items</span>
+        </div>
+        <div id="cartBody" class="cart-body empty">Cart is empty.</div>
+        <div class="cart-actions">
+          <button id="previewBtn" class="btn btn-secondary" disabled>Preview Order</button>
+          <button id="clearCartBtn" class="btn btn-ghost" disabled>Clear</button>
+        </div>
+      </section>
+
+      <section class="panel trace-panel">
+        <div class="panel-header">
+          <h2>MCP Tool Trace</h2>
+        </div>
+        <div id="traceBody" class="trace-body empty">No tool calls yet.</div>
+      </section>
+
+      <section class="panel order-panel">
+        <div class="panel-header">
+          <h2>Active Order</h2>
+          <button id="advanceOrderBtn" class="btn btn-ghost small hidden">Simulate Next Step</button>
+        </div>
+        <div id="orderBody" class="order-body empty">No active order placed yet.</div>
+      </section>
+    </aside>
+  </main>
+
+  <div id="authModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Session &amp; Dietary Profile</h2>
+        <button id="closeModalBtn" class="btn btn-ghost small">Close</button>
+      </div>
+      <div class="tabs">
+        <button class="tab active" data-tab="quick">Quick Eval Session</button>
+        <button class="tab" data-tab="register">Register</button>
+        <button class="tab" data-tab="login">Login</button>
+      </div>
+
+      <form id="quickForm" class="tab-form">
+        <label>Diet
+          <select name="diet">
+            <option value="veg">Vegetarian (veg)</option>
+            <option value="jain">Jain (jain)</option>
+            <option value="eggetarian">Eggetarian</option>
+            <option value="nonveg">Non-veg (nonveg)</option>
+          </select>
+        </label>
+        <label>City
+          <select name="city">
+            <option>Bengaluru</option>
+            <option>Mumbai</option>
+            <option>Delhi</option>
+            <option>Hyderabad</option>
+            <option>Chennai</option>
+            <option>Pune</option>
+          </select>
+        </label>
+        <label>Allergens (comma separated)
+          <input name="allergens" type="text" placeholder="peanut, dairy, gluten" />
+        </label>
+        <label>Default Budget (₹)
+          <input name="budget" type="number" min="0" value="500" />
+        </label>
+        <button type="submit" class="btn btn-primary">Start Session via /api/eval/token</button>
+      </form>
+
+      <form id="registerForm" class="tab-form hidden">
+        <label>Name <input name="name" type="text" required placeholder="Priya" autocomplete="name" /></label>
+        <label>Email <input name="email" type="email" required placeholder="priya@example.com" autocomplete="email" /></label>
+        <label>Password <input name="password" type="password" required minlength="8" autocomplete="new-password" /></label>
+        <label>Diet
+          <select name="diet">
+            <option value="veg">veg</option>
+            <option value="jain">jain</option>
+            <option value="eggetarian">eggetarian</option>
+            <option value="nonveg">nonveg</option>
+          </select>
+        </label>
+        <label>City
+          <select name="city">
+            <option>Bengaluru</option><option>Mumbai</option><option>Delhi</option>
+            <option>Hyderabad</option><option>Chennai</option><option>Pune</option>
+          </select>
+        </label>
+        <label>Allergens (comma separated) <input name="allergens" type="text" placeholder="peanut" /></label>
+        <label>Address <input name="address_line" type="text" placeholder="12 MG Road" /></label>
+        <label>Default Budget (₹) <input name="budget" type="number" min="0" value="500" /></label>
+        <button type="submit" class="btn btn-primary">Create Account</button>
+      </form>
+
+      <form id="loginForm" class="tab-form hidden">
+        <label>Email <input name="email" type="email" required autocomplete="email" /></label>
+        <label>Password <input name="password" type="password" required autocomplete="current-password" /></label>
+        <button type="submit" class="btn btn-primary">Login</button>
+      </form>
+      <p id="authError" class="error-text hidden"></p>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
