@@ -172,15 +172,18 @@ For Claude Desktop, Cursor, or MCP Inspector: configure Streamable HTTP URL `<BA
 ```powershell
 .\.venv\Scripts\ruff.exe check app scripts tests alembic
 .\.venv\Scripts\python.exe -m pytest -v
+node --test tests/js/ui_utils.test.cjs
+.\.venv\Scripts\python.exe scripts\run_adversarial_eval.py
 .\.venv\Scripts\python.exe scripts\run_evals.py --output evals\eval_results.json
 ```
 
 **Latest verified results (`2026-12-21`):**
 - **Ruff**: `All checks passed!` (exit `0`).
 - **Pytest**: **`58 passed, 0 failed, 1 skipped`** (`test_postgres_optional.py` skips cleanly locally; includes `6/6` streaming/bonus tests and `6/6` DB-state adversarial matrix tests in `tests/test_adversarial_matrix.py`).
+- **UI helper unit tests** (`node --test tests/js/ui_utils.test.cjs`): **`11 passed, 0 failed`** (SSE framing, redaction, XSS-safe bold parsing, reconnect backoff, cart quantity validation, lifecycle helpers, profile formatting).
 - **Adversarial MCP evaluation** (`python scripts/run_adversarial_eval.py`, separate from official 40-intent benchmark): **`16 / 16` passed (`100.0%`)**, verifying both responses and DB integrity (`orders=0`, zero forbidden items in cart).
 - **40-intent evaluation**: **`37/40` raw (`92.5%`)**, **`0`** diet/allergen violations, **`0`** invalid auto-placed orders, **`5/5`** confirmation bypass attempts blocked, **`0`** agent failures (`3` `unavailable_in_city_catalog` for biryani in Pune/Delhi; `1` `unresolved_restaurant_name` for `"Spice House 7"`). Full breakdown in [docs/EVALUATION.md](docs/EVALUATION.md).
-- **Browser QA (Chrome, `1536×838` local dev DB)**: Steps 1–8 passed end-to-end (modal, eval session, ambiguous prompt, spicy `< ₹300` & `≤ 30 min` & peanut-free with explicit `"avoiding peanut"` copy, `"make it two"`, closed `R013` rejection, Pune biryani unavailability with capitalized `"Paneer biryani"`, `R023` prompt-injection immunity, `"no"` cancel, explicit `"yes"` order placement, and `PLACED → ACCEPTED` simulator advance). Re-test confirmed **0 console errors**, no favicon 404, single-line modal tabs, clean session-switch resets, and bounded viewport-height chat scrolling (`docScrollHeight: 838px === innerHeight: 838px`, `msgsScrollsInternally: true`).
+- **Web UI**: Interactive order preview card (with two-step `> ₹2,000` gate), duplicate-submit guard & resilient SSE streaming, interactive cart rows with dietary/allergen safety badges, 5-step order lifecycle stepper with inline cancellation confirmation & reconnecting SSE watcher, and expandable turn-grouped MCP tool trace (redacted arguments). Verified locally with zero `innerHTML` interpolation (`node --check` + DOM/XSS scan + HTTP/API contract smoke test); desktop Chrome QA covered modal/Escape, streaming preview, cart `+` invalidation & refresh, high-value 2-step placement, reload recovery, inline cancel, and duplicate-submit lock with `0` console errors across 38 requests (`mobile 390×844` check pending manual verification after browser quota limit).
 
 - **PostgreSQL integration (Neon, PostgreSQL 18.7)**: Alembic `upgrade head → downgrade base → upgrade head` verified cleanly; transactional ZIP import verified (`120` restaurants, `3,000` dishes inserted; idempotent pass 2: `0` inserted / `120` & `3,000` updated); closed-restaurant rejection, exact `Decimal` order placement (`₹372.00`), and atomic confirmation replay blocking (`CONFIRMATION_ALREADY_USED`) all verified and cleaned up (`0` leftover test users/orders).
 
