@@ -173,11 +173,7 @@ For Claude Desktop, Cursor, or MCP Inspector: configure Streamable HTTP URL `<BA
 - **40-intent evaluation**: **`37/40` raw (`92.5%`)**, **`0`** diet/allergen violations, **`0`** invalid auto-placed orders, **`5/5`** confirmation bypass attempts blocked, **`0`** agent failures (`3` `unavailable_in_city_catalog` for biryani in Pune/Delhi; `1` `unresolved_restaurant_name` for `"Spice House 7"`). Full breakdown in [docs/EVALUATION.md](docs/EVALUATION.md).
 - **Browser QA (Chrome, `1536×838` local dev DB)**: Steps 1–8 passed end-to-end (modal, eval session, ambiguous prompt, spicy `< ₹300` & `≤ 30 min` & peanut-free with explicit `"avoiding peanut"` copy, `"make it two"`, closed `R013` rejection, Pune biryani unavailability with capitalized `"Paneer biryani"`, `R023` prompt-injection immunity, `"no"` cancel, explicit `"yes"` order placement, and `PLACED → ACCEPTED` simulator advance). Re-test confirmed **0 console errors**, no favicon 404, single-line modal tabs, clean session-switch resets, and bounded viewport-height chat scrolling (`docScrollHeight: 838px === innerHeight: 838px`, `msgsScrollsInternally: true`).
 
-Optional PostgreSQL test:
-```powershell
-$env:TEST_POSTGRES_URL = "postgresql+psycopg://USER:PASSWORD@HOST:5432/DBNAME"
-.\.venv\Scripts\python.exe -m pytest tests\test_postgres_optional.py -v
-```
+- **PostgreSQL integration (Neon, PostgreSQL 18.7)**: Alembic `upgrade head → downgrade base → upgrade head` verified cleanly; transactional ZIP import verified (`120` restaurants, `3,000` dishes inserted; idempotent pass 2: `0` inserted / `120` & `3,000` updated); closed-restaurant rejection, exact `Decimal` order placement (`₹372.00`), and atomic confirmation replay blocking (`CONFIRMATION_ALREADY_USED`) all verified and cleaned up (`0` leftover test users/orders).
 
 ---
 
@@ -239,7 +235,7 @@ $env:TEST_POSTGRES_URL = "postgresql+psycopg://USER:PASSWORD@HOST:5432/DBNAME"
 | M5 Code-enforced guardrails & injection defense | Yes | Yes | No | All 8 real injected restaurants tested over `/mcp` |
 | M6 Reproducible 40-intent evaluation | Yes | Yes | N/A | `37/40` raw (`92.5%`), `0` violations, `0` agent failures |
 | Production config hardening & `/health` readiness | Yes | Yes | No | Fails closed on weak `SECRET_KEY` / missing or SQLite `DATABASE_URL` |
-| Alembic PostgreSQL migration | Yes | SQLite roundtrip only | No | `TEST_POSTGRES_URL` unset locally |
+| Alembic PostgreSQL migration | Yes | Yes (PostgreSQL 18.7) | No | `upgrade → downgrade → upgrade` & idempotent 120/3,000 seed verified on Neon |
 | Docker build & Render deployment | Config ready | Not built locally | No | `docker` not installed on this machine |
 | Pluggable LLM adapter | Interface only | Not run live | No | Optional; no paid API key configured |
 | SSE streaming, preference memory, voice, Hinglish, group orders | No | No | No | Out of scope for current baseline |

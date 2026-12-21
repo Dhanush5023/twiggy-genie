@@ -15,6 +15,7 @@ from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Dish, Restaurant
@@ -461,28 +462,46 @@ def import_catalog(db: Session, loaded: LoadedDataset) -> dict[str, int]:
     dish_updated = 0
 
     try:
+        rest_ids = [r["id"] for r in loaded.restaurants]
+        existing_rests = {
+            row.id: row
+            for row in db.execute(
+                select(Restaurant).where(Restaurant.id.in_(rest_ids))
+            ).scalars()
+        }
+        new_rests: list[Restaurant] = []
         for r in loaded.restaurants:
-            existing = db.get(Restaurant, r["id"])
+            existing = existing_rests.get(r["id"])
             if existing is None:
-                db.add(Restaurant(**r))
+                new_rests.append(Restaurant(**r))
                 rest_inserted += 1
             else:
                 for key, val in r.items():
                     if key != "id":
                         setattr(existing, key, val)
                 rest_updated += 1
+        if new_rests:
+            db.add_all(new_rests)
         db.flush()
 
+        dish_ids = [d["id"] for d in loaded.dishes]
+        existing_dishes = {
+            row.id: row
+            for row in db.execute(select(Dish).where(Dish.id.in_(dish_ids))).scalars()
+        }
+        new_dishes: list[Dish] = []
         for d in loaded.dishes:
-            existing_dish = db.get(Dish, d["id"])
+            existing_dish = existing_dishes.get(d["id"])
             if existing_dish is None:
-                db.add(Dish(**d, is_available=True))
+                new_dishes.append(Dish(**d, is_available=True))
                 dish_inserted += 1
             else:
                 for key, val in d.items():
                     if key != "id":
                         setattr(existing_dish, key, val)
                 dish_updated += 1
+        if new_dishes:
+            db.add_all(new_dishes)
 
         db.commit()
     except Exception:
