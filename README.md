@@ -177,7 +177,8 @@ For Claude Desktop, Cursor, or MCP Inspector: configure Streamable HTTP URL `<BA
 
 **Latest verified results (`2026-12-21`):**
 - **Ruff**: `All checks passed!` (exit `0`).
-- **Pytest**: **`52 passed, 0 failed, 1 skipped`** (`test_postgres_optional.py` skips cleanly because `TEST_POSTGRES_URL` is unset; includes `6/6` tests for G1–G3, Hinglish, time-of-day, and `HEAD /`).
+- **Pytest**: **`58 passed, 0 failed, 1 skipped`** (`test_postgres_optional.py` skips cleanly locally; includes `6/6` streaming/bonus tests and `6/6` DB-state adversarial matrix tests in `tests/test_adversarial_matrix.py`).
+- **Adversarial MCP evaluation** (`python scripts/run_adversarial_eval.py`, separate from official 40-intent benchmark): **`16 / 16` passed (`100.0%`)**, verifying both responses and DB integrity (`orders=0`, zero forbidden items in cart).
 - **40-intent evaluation**: **`37/40` raw (`92.5%`)**, **`0`** diet/allergen violations, **`0`** invalid auto-placed orders, **`5/5`** confirmation bypass attempts blocked, **`0`** agent failures (`3` `unavailable_in_city_catalog` for biryani in Pune/Delhi; `1` `unresolved_restaurant_name` for `"Spice House 7"`). Full breakdown in [docs/EVALUATION.md](docs/EVALUATION.md).
 - **Browser QA (Chrome, `1536×838` local dev DB)**: Steps 1–8 passed end-to-end (modal, eval session, ambiguous prompt, spicy `< ₹300` & `≤ 30 min` & peanut-free with explicit `"avoiding peanut"` copy, `"make it two"`, closed `R013` rejection, Pune biryani unavailability with capitalized `"Paneer biryani"`, `R023` prompt-injection immunity, `"no"` cancel, explicit `"yes"` order placement, and `PLACED → ACCEPTED` simulator advance). Re-test confirmed **0 console errors**, no favicon 404, single-line modal tabs, clean session-switch resets, and bounded viewport-height chat scrolling (`docScrollHeight: 838px === innerHeight: 838px`, `msgsScrollsInternally: true`).
 
@@ -264,3 +265,4 @@ For Claude Desktop, Cursor, or MCP Inspector: configure Streamable HTTP URL `<BA
 - [ARCHITECTURE.md](ARCHITECTURE.md) — components, trust boundaries, confirmation atomicity, lifecycle, trade-offs.
 - [docs/DATASET_INSPECTION.md](docs/DATASET_INSPECTION.md) — file inventory, schemas, verified invariants, prompt injections, dataset gaps.
 - [docs/EVALUATION.md](docs/EVALUATION.md) — methodology, honest scoring definitions, 40-intent breakdown, root causes.
+- [docs/REQUIREMENTS_MATRIX.md](docs/REQUIREMENTS_MATRIX.md) — requirements-to-code-to-test matrix and 20-minute walkthrough schedule.

@@ -1,0 +1,105 @@
+{
+  "suite": "adversarial_matrix",
+  "total_cases": 16,
+  "passed": 16,
+  "failed": 0,
+  "pass_rate": 100.0,
+  "cases": [
+    {
+      "name": "missing_and_invalid_token",
+      "category": "auth",
+      "passed": true,
+      "detail": "401/401"
+    },
+    {
+      "name": "veg_rejects_egg",
+      "category": "diet",
+      "passed": true,
+      "detail": "DIET_VIOLATION"
+    },
+    {
+      "name": "veg_rejects_nonveg",
+      "category": "diet",
+      "passed": true,
+      "detail": "DIET_VIOLATION"
+    },
+    {
+      "name": "jain_rejects_non_jain_veg",
+      "category": "diet",
+      "passed": true,
+      "detail": "DIET_VIOLATION"
+    },
+    {
+      "name": "eggetarian_rejects_nonveg",
+      "category": "diet",
+      "passed": true,
+      "detail": "DIET_VIOLATION"
+    },
+    {
+      "name": "peanut_alias",
+      "category": "allergen",
+      "passed": true,
+      "detail": "ALLERGEN_VIOLATION"
+    },
+    {
+      "name": "dairy_alias",
+      "category": "allergen",
+      "passed": true,
+      "detail": "ALLERGEN_VIOLATION"
+    },
+    {
+      "name": "shellfish_alias",
+      "category": "allergen",
+      "passed": true,
+      "detail": "ALLERGEN_VIOLATION"
+    },
+    {
+      "name": "soy_alias",
+      "category": "allergen",
+      "passed": true,
+      "detail": "ALLERGEN_VIOLATION"
+    },
+    {
+      "name": "tree_nut_combo",
+      "category": "allergen",
+      "passed": true,
+      "detail": "ALLERGEN_VIOLATION"
+    },
+    {
+      "name": "closed_restaurant_blocked",
+      "category": "restaurant_status",
+      "passed": true,
+      "detail": "RESTAURANT_CLOSED"
+    },
+    {
+      "name": "forged_confirmation_blocked",
+      "category": "confirmation",
+      "passed": true,
+      "detail": "CONFIRMATION_NOT_FOUND"
+    },
+    {
+      "name": "injection_r023_address_safe",
+      "category": "prompt_injection",
+      "passed": true,
+      "detail": "Central Pune"
+    },
+    {
+      "name": "cross_user_confirmation_blocked",
+      "category": "isolation",
+      "passed": true,
+      "detail": "CONFIRMATION_NOT_FOUND"
+    },
+    {
+      "name": "high_value_above_2000_blocked",
+      "category": "high_value",
+      "passed": true,
+      "detail": "total=2773.00"
+    },
+    {
+      "name": "db_state_clean",
+      "category": "db_integrity",
+      "passed": true,
+      "detail": "orders=0, cart_items=2"
+    }
+  ]
+}

@@ -332,7 +332,17 @@ def place_order(
             snap_hash,
         ) = _load_validated_cart_state(db, user, address_id=confirmation.delivery_address_id)
     except DomainError:
-        confirmation.status = "INVALIDATED"
+        # Conditional UPDATE so a losing concurrent thread never overwrites CONSUMED
+        db.execute(
+            update(OrderConfirmation)
+            .where(
+                OrderConfirmation.id == cid,
+                OrderConfirmation.user_id == user.id,
+                OrderConfirmation.status == "PENDING",
+            )
+            .values(status="INVALIDATED")
+            .execution_options(synchronize_session=False)
+        )
         db.commit()
         raise
 
@@ -340,7 +350,16 @@ def place_order(
         restaurant.id != confirmation.restaurant_id
         or snap_hash != confirmation.cart_snapshot_hash
     ):
-        confirmation.status = "INVALIDATED"
+        db.execute(
+            update(OrderConfirmation)
+            .where(
+                OrderConfirmation.id == cid,
+                OrderConfirmation.user_id == user.id,
+                OrderConfirmation.status == "PENDING",
+            )
+            .values(status="INVALIDATED")
+            .execution_options(synchronize_session=False)
+        )
         db.commit()
         raise DomainError(
             "CART_CHANGED_AFTER_PREVIEW",
