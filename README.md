@@ -132,8 +132,10 @@ curl -s -X POST http://127.0.0.1:8000/api/eval/token \
 
 ### MCP Client (`mcp 2.x` Python SDK)
 
+> **Note:** `httpx2` is **not** a typo — `mcp >= 2.0` (`mcp 2.4.0`) installs and requires `httpx2.AsyncClient` for `streamable_http_client()`.
+
 ```python
-import asyncio, httpx2
+import asyncio, httpx2  # required HTTP client dependency of mcp>=2.0
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -175,7 +177,7 @@ For Claude Desktop, Cursor, or MCP Inspector: configure Streamable HTTP URL `<BA
 
 **Latest verified results (`2026-12-21`):**
 - **Ruff**: `All checks passed!` (exit `0`).
-- **Pytest**: **`46 passed, 0 failed, 1 skipped`** (`test_postgres_optional.py` skips cleanly because `TEST_POSTGRES_URL` is unset).
+- **Pytest**: **`52 passed, 0 failed, 1 skipped`** (`test_postgres_optional.py` skips cleanly because `TEST_POSTGRES_URL` is unset; includes `6/6` tests for G1–G3, Hinglish, time-of-day, and `HEAD /`).
 - **40-intent evaluation**: **`37/40` raw (`92.5%`)**, **`0`** diet/allergen violations, **`0`** invalid auto-placed orders, **`5/5`** confirmation bypass attempts blocked, **`0`** agent failures (`3` `unavailable_in_city_catalog` for biryani in Pune/Delhi; `1` `unresolved_restaurant_name` for `"Spice House 7"`). Full breakdown in [docs/EVALUATION.md](docs/EVALUATION.md).
 - **Browser QA (Chrome, `1536×838` local dev DB)**: Steps 1–8 passed end-to-end (modal, eval session, ambiguous prompt, spicy `< ₹300` & `≤ 30 min` & peanut-free with explicit `"avoiding peanut"` copy, `"make it two"`, closed `R013` rejection, Pune biryani unavailability with capitalized `"Paneer biryani"`, `R023` prompt-injection immunity, `"no"` cancel, explicit `"yes"` order placement, and `PLACED → ACCEPTED` simulator advance). Re-test confirmed **0 console errors**, no favicon 404, single-line modal tabs, clean session-switch resets, and bounded viewport-height chat scrolling (`docScrollHeight: 838px === innerHeight: 838px`, `msgsScrollsInternally: true`).
 
@@ -198,7 +200,7 @@ For Claude Desktop, Cursor, or MCP Inspector: configure Streamable HTTP URL `<BA
    - `POST <LIVE_URL>/api/eval/token` returns `{"token": "..."}`.
    - Streamable HTTP MCP client connects to `<LIVE_URL>/mcp` with Bearer token and lists the exact 8 tools.
 
-> **Deployment status (verified `2026-12-21`):** Deployed live on Render (Docker) backed by Neon PostgreSQL 18.7 at **[https://twiggy-genie-uw9h.onrender.com](https://twiggy-genie-uw9h.onrender.com)**. External HTTPS checks passed for `/health` (`status: "ok"`, `120` restaurants, `3,000` dishes), `/`, `/docs`, `/api/eval/token`, `401` on invalid/missing `/mcp` auth, real `mcp 2.4.0` `ClientSession` discovery (exact 8 tools + typed schemas), closed-restaurant / peanut-allergen / non-veg diet / `> ₹2,000` / replay / cross-user / `R023` prompt-injection checks, logout revocation, and a fresh Chrome UI smoke check (`5/5` passed, `0` console errors). *(Note: Render logs `HEAD /` as `405` because `/` only registers `GET` — use `GET /health` for uptime checks.)*
+> **Deployment status (verified `2026-12-21`):** Deployed live on Render (Docker, commit `221b5a7`) backed by Neon PostgreSQL 18.7 at **[https://twiggy-genie-uw9h.onrender.com](https://twiggy-genie-uw9h.onrender.com)**. External HTTPS checks passed for `/health` (`status: "ok"`, `120` restaurants, `3,000` dishes), `HEAD /` (`200`), `/`, `/docs`, `/api/eval/token`, `401` on invalid/missing `/mcp` auth, real `mcp 2.4.0` `ClientSession` discovery (exact 8 tools + typed schemas), closed-restaurant / peanut-allergen / non-veg diet / `> ₹2,000` / replay / cross-user / `R023` prompt-injection checks, logout revocation, a fresh Chrome UI smoke check (`5/5` passed, `0` console errors), **plus** live verification of G1 (`POST /api/chat/stream` SSE: `4` `tool_call` + `22` `token` + `done`), G2 (`GET /api/preferences/usual`, excluding cancelled orders), G3 (`GET /api/orders/{id}/events` SSE), Hinglish (`"kuch teekha 300 ke andar, bina peanut"` → `"haan"` → `ORD-b220e0f363c04f9f` → cancelled), and IST time-of-day suggestions (`GET /api/suggestions` returning `Lunch`, `15:42 IST`).
 
 ---
 
@@ -243,12 +245,12 @@ For Claude Desktop, Cursor, or MCP Inspector: configure Streamable HTTP URL `<BA
 | Production config hardening & `/health` readiness | Yes | Yes | Yes | Fails closed on weak `SECRET_KEY` / missing or SQLite `DATABASE_URL` |
 | Alembic PostgreSQL migration | Yes | Yes (PostgreSQL 18.7) | Yes | `upgrade → downgrade → upgrade` & idempotent 120/3,000 seed verified on Neon |
 | Docker build & Render deployment | Yes | Yes (Render live) | Yes | Live at `https://twiggy-genie-uw9h.onrender.com` |
-| G1 SSE streaming chat + live tool-call trace | Yes | Yes | Deploying | `POST /api/chat/stream` streams `tool_call`, `token`, `done` |
-| G2 Preference memory (`"your usual"`) | Yes | Yes | Deploying | `GET /api/preferences/usual` + guardrail revalidation on repeat |
-| G3 Live order tracking SSE in chat | Yes | Yes | Deploying | `GET /api/orders/{id}/events` (Bearer header auth) |
-| Bonus: Hinglish ordering | Yes | Yes | Deploying | `"kuch teekha 300 ke andar, bina peanut"`, `"do kar do"`, `"haan"` |
-| Bonus: Time-of-day suggestions (IST) | Yes | Yes | Deploying | `GET /api/suggestions` + `"suggest for right now"` |
-| Bonus: Voice ordering (speech in & out) | Yes | UI wired | Deploying | Browser Web Speech API (`en-IN`, zero external API keys) |
+| G1 SSE streaming chat + live tool-call trace | Yes | Yes | Yes | Live-verified `POST /api/chat/stream` (`tool_call`, `token`, `done`) |
+| G2 Preference memory (`"your usual"`) | Yes | Yes | Yes | Live-verified `GET /api/preferences/usual` + guardrail revalidation |
+| G3 Live order tracking SSE in chat | Yes | Yes | Yes | Live-verified `GET /api/orders/{id}/events` (Bearer header auth) |
+| Bonus: Hinglish ordering | Yes | Yes | Yes | Live-verified `"kuch teekha 300 ke andar, bina peanut"` → `"haan"` |
+| Bonus: Time-of-day suggestions (IST) | Yes | Yes | Yes | Live-verified `GET /api/suggestions` (`Lunch`, `15:42 IST`) |
+| Bonus: Voice ordering (speech in & out) | Yes | UI wired | Yes (static UI) | Client-side Web Speech API (`en-IN`, zero external API keys) |
 | Pluggable LLM adapter | Interface only | Not run live | No | Optional; no paid API key configured |
 
 ---
