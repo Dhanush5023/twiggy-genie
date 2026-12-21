@@ -243,8 +243,13 @@ For Claude Desktop, Cursor, or MCP Inspector: configure Streamable HTTP URL `<BA
 | Production config hardening & `/health` readiness | Yes | Yes | Yes | Fails closed on weak `SECRET_KEY` / missing or SQLite `DATABASE_URL` |
 | Alembic PostgreSQL migration | Yes | Yes (PostgreSQL 18.7) | Yes | `upgrade → downgrade → upgrade` & idempotent 120/3,000 seed verified on Neon |
 | Docker build & Render deployment | Yes | Yes (Render live) | Yes | Live at `https://twiggy-genie-uw9h.onrender.com` |
+| G1 SSE streaming chat + live tool-call trace | Yes | Yes | Deploying | `POST /api/chat/stream` streams `tool_call`, `token`, `done` |
+| G2 Preference memory (`"your usual"`) | Yes | Yes | Deploying | `GET /api/preferences/usual` + guardrail revalidation on repeat |
+| G3 Live order tracking SSE in chat | Yes | Yes | Deploying | `GET /api/orders/{id}/events` (Bearer header auth) |
+| Bonus: Hinglish ordering | Yes | Yes | Deploying | `"kuch teekha 300 ke andar, bina peanut"`, `"do kar do"`, `"haan"` |
+| Bonus: Time-of-day suggestions (IST) | Yes | Yes | Deploying | `GET /api/suggestions` + `"suggest for right now"` |
+| Bonus: Voice ordering (speech in & out) | Yes | UI wired | Deploying | Browser Web Speech API (`en-IN`, zero external API keys) |
 | Pluggable LLM adapter | Interface only | Not run live | No | Optional; no paid API key configured |
-| SSE streaming, preference memory, voice, Hinglish, group orders | No | No | No | Out of scope for current baseline |
 
 ---
 

@@ -26,7 +26,7 @@
     <section class="panel chat-panel">
       <div class="panel-header">
         <h2>Genie Chat</h2>
-        <span class="pill" id="modePill">Deterministic · Real /mcp</span>
+        <span class="pill" id="modePill">SSE Streaming · Real /mcp</span>
       </div>
       <div id="messages" class="messages">
         <div class="msg assistant">
@@ -34,14 +34,19 @@
         </div>
       </div>
       <div class="quick-prompts">
+        <button id="usualChip" class="chip accent hidden" data-prompt="order my usual">Your usual</button>
+        <button id="timeChip" class="chip hidden" data-prompt="suggest for right now">For right now</button>
         <button class="chip" data-prompt="order something spicy under 300 that arrives in 30 minutes, no peanuts">Spicy &lt; ₹300</button>
-        <button class="chip" data-prompt="something nice">Ambiguous test</button>
+        <button class="chip" data-prompt="kuch teekha 300 ke andar, bina peanut">Hinglish test</button>
+        <button class="chip" data-prompt="something nice">Ambiguous</button>
         <button class="chip" data-prompt="make it two">Make it two</button>
-        <button class="chip" data-prompt="preview order">Preview order</button>
-        <button class="chip" data-prompt="yes">Confirm (yes)</button>
+        <button class="chip" data-prompt="preview order">Preview</button>
+        <button class="chip" data-prompt="yes">Confirm</button>
       </div>
       <form id="chatForm" class="chat-input">
-        <input id="chatInput" type="text" placeholder="Tell Genie what you want to eat..." autocomplete="off" required />
+        <button id="micBtn" type="button" class="btn btn-secondary icon-btn" title="Voice input (English / Hinglish)">Mic</button>
+        <input id="chatInput" type="text" placeholder="Tell Genie what to order (English or Hinglish)..." autocomplete="off" required />
+        <button id="ttsBtn" type="button" class="btn btn-ghost icon-btn" title="Toggle spoken replies" aria-pressed="false">Voice Off</button>
         <button type="submit" class="btn btn-primary">Send</button>
       </form>
     </section>

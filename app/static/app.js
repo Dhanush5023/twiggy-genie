@@ -4,12 +4,18 @@
     sessionId: null,
     activeOrderId: null,
     profile: null,
+    ttsEnabled: false,
+    orderStreamAbort: null,
   };
 
   const els = {
     messages: document.getElementById("messages"),
     chatForm: document.getElementById("chatForm"),
     chatInput: document.getElementById("chatInput"),
+    micBtn: document.getElementById("micBtn"),
+    ttsBtn: document.getElementById("ttsBtn"),
+    usualChip: document.getElementById("usualChip"),
+    timeChip: document.getElementById("timeChip"),
     cartBody: document.getElementById("cartBody"),
     cartCount: document.getElementById("cartCount"),
     previewBtn: document.getElementById("previewBtn"),
@@ -40,15 +46,103 @@
       .replaceAll(">", "&gt;");
   }
 
-  function appendMessage(role, text) {
+  function formatMarkdown(text) {
+    return escapeHtml(text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  }
+
+  function appendMessage(role, text, extraClass = "") {
     const wrapper = document.createElement("div");
-    wrapper.className = `msg ${role}`;
+    wrapper.className = `msg ${role} ${extraClass}`.trim();
     const body = document.createElement("div");
     body.className = "msg-body";
-    body.innerHTML = escapeHtml(text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+    body.innerHTML = formatMarkdown(text);
     wrapper.appendChild(body);
     els.messages.appendChild(wrapper);
     els.messages.scrollTop = els.messages.scrollHeight;
+    return body;
+  }
+
+  function speakText(text) {
+    if (!state.ttsEnabled || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const plain = String(text).replace(/\*\*/g, "").replace(/₹/g, "rupees ");
+    const utter = new SpeechSynthesisUtterance(plain);
+    utter.lang = "en-IN";
+    window.speechSynthesis.speak(utter);
+  }
+
+  function stopOrderStream() {
+    if (state.orderStreamAbort) {
+      state.orderStreamAbort.abort();
+      state.orderStreamAbort = null;
+    }
+  }
+
+  async function watchOrderEvents(orderId) {
+    stopOrderStream();
+    if (!state.token || !orderId) return;
+    const ctrl = new AbortController();
+    state.orderStreamAbort = ctrl;
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/events`, {
+        headers: { Authorization: `Bearer ${state.token}` },
+        signal: ctrl.signal,
+      });
+      if (!res.ok || !res.body) return;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let prevStatus = null;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const frames = buf.split("\n\n");
+        buf = frames.pop() || "";
+        for (const frame of frames) {
+          const dataLine = frame.split("\n").find((l) => l.startsWith("data:"));
+          if (!dataLine) continue;
+          const ord = JSON.parse(dataLine.slice(5).trim());
+          renderOrder(ord);
+          if (prevStatus && ord.status !== prevStatus) {
+            appendMessage(
+              "assistant",
+              `Live update · Order **${ord.order_id}** is now **${ord.status}** (ETA: ${ord.eta_minutes} min).`,
+              "status-update"
+            );
+          }
+          prevStatus = ord.status;
+        }
+      }
+    } catch (_err) {
+      // Aborted on session switch or connection closed
+    }
+  }
+
+  async function refreshPersonalization() {
+    if (!state.token) return;
+    try {
+      const [uRes, sRes] = await Promise.all([
+        fetch("/api/preferences/usual", { headers: authHeaders() }),
+        fetch("/api/suggestions", { headers: authHeaders() }),
+      ]);
+      if (uRes.ok) {
+        const uData = await uRes.json();
+        if (uData.has_usual && uData.usual) {
+          els.usualChip.textContent = `Usual: ${uData.usual.dish_name}`;
+          els.usualChip.classList.remove("hidden");
+        } else {
+          els.usualChip.classList.add("hidden");
+        }
+      }
+      if (sRes.ok) {
+        const sData = await sRes.json();
+        els.timeChip.textContent = `${sData.label} picks`;
+        els.timeChip.classList.remove("hidden");
+      }
+    } catch (_err) {
+      // Non-critical personalization hints
+    }
   }
 
   function renderCart(cart) {
@@ -144,6 +238,7 @@
       const orders = await ordRes.json();
       if (orders.length > 0) renderOrder(orders[0]);
     }
+    await refreshPersonalization();
     return true;
   }
 
@@ -165,9 +260,14 @@
     }
     appendMessage("user", text);
     els.chatInput.value = "";
+    const liveTrace = [];
+    renderTrace([]);
+    let bodyEl = null;
+    let accumulated = "";
+
     let res;
     try {
-      res = await fetch("/api/chat", {
+      res = await fetch("/api/chat/stream", {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({ message: text, session_id: state.sessionId }),
@@ -181,6 +281,7 @@
       const msg = extractErrorMessage(err, res.statusText || "Request failed");
       appendMessage("assistant", `Error (${res.status}): ${msg}. No order was placed.`);
       if (res.status === 401) {
+        stopOrderStream();
         state.token = "";
         state.sessionId = null;
         localStorage.removeItem("twiggy_token");
@@ -190,13 +291,62 @@
       }
       return;
     }
-    const data = await res.json();
-    state.sessionId = data.session_id;
-    appendMessage("assistant", data.reply);
-    renderCart(data.cart);
-    renderTrace(data.tool_trace);
-    if (data.active_order) {
-      renderOrder(data.active_order);
+
+    if (!res.body) {
+      appendMessage("assistant", "Streaming unavailable in this browser.");
+      return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let finalPayload = null;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const frames = buf.split("\n\n");
+      buf = frames.pop() || "";
+      for (const frame of frames) {
+        const lines = frame.split("\n");
+        const evLine = lines.find((l) => l.startsWith("event:"));
+        const dataLine = lines.find((l) => l.startsWith("data:"));
+        if (!evLine || !dataLine) continue;
+        const ev = evLine.slice(6).trim();
+        const data = JSON.parse(dataLine.slice(5).trim());
+        if (ev === "tool_call") {
+          liveTrace.push(data);
+          renderTrace(liveTrace);
+        } else if (ev === "token") {
+          if (!bodyEl) bodyEl = appendMessage("assistant", "");
+          accumulated += data.delta;
+          bodyEl.innerHTML = formatMarkdown(accumulated);
+          els.messages.scrollTop = els.messages.scrollHeight;
+        } else if (ev === "done") {
+          finalPayload = data;
+        }
+      }
+    }
+
+    if (finalPayload) {
+      state.sessionId = finalPayload.session_id;
+      if (!bodyEl) {
+        appendMessage("assistant", finalPayload.reply);
+      } else {
+        bodyEl.innerHTML = formatMarkdown(finalPayload.reply);
+      }
+      renderCart(finalPayload.cart);
+      renderTrace(finalPayload.tool_trace);
+      speakText(finalPayload.reply);
+      if (finalPayload.active_order) {
+        renderOrder(finalPayload.active_order);
+        refreshPersonalization();
+        if (
+          finalPayload.active_order.status !== "DELIVERED" &&
+          finalPayload.active_order.status !== "CANCELLED"
+        ) {
+          watchOrderEvents(finalPayload.active_order.order_id);
+        }
+      }
     }
   }
 
@@ -264,17 +414,52 @@
   });
 
   async function finishAuth(token) {
+    stopOrderStream();
     state.token = token;
     state.sessionId = null;
     state.activeOrderId = null;
     localStorage.setItem("twiggy_token", token);
     els.messages.innerHTML = "";
+    els.usualChip.classList.add("hidden");
+    els.timeChip.classList.add("hidden");
     renderCart(null);
     renderTrace([]);
     renderOrder(null);
     await refreshProfile();
     closeModal();
-    appendMessage("assistant", "Session ready! What would you like to order?");
+    appendMessage("assistant", "Session ready! What would you like to order (English or Hinglish)?");
+  }
+
+  // Bonus: Voice input & spoken output via Web Speech API (zero external API keys)
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec && els.micBtn) {
+    els.micBtn.disabled = true;
+    els.micBtn.title = "Speech recognition unavailable in this browser";
+  } else if (els.micBtn) {
+    const rec = new SpeechRec();
+    rec.lang = "en-IN";
+    rec.interimResults = false;
+    rec.onstart = () => els.micBtn.classList.add("listening");
+    rec.onend = () => els.micBtn.classList.remove("listening");
+    rec.onresult = (ev) => {
+      const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
+      if (transcript) sendMessage(transcript);
+    };
+    els.micBtn.addEventListener("click", () => {
+      try {
+        rec.start();
+      } catch (_err) {
+        rec.stop();
+      }
+    });
+  }
+  if (els.ttsBtn) {
+    els.ttsBtn.addEventListener("click", () => {
+      state.ttsEnabled = !state.ttsEnabled;
+      els.ttsBtn.textContent = state.ttsEnabled ? "Voice On" : "Voice Off";
+      els.ttsBtn.setAttribute("aria-pressed", String(state.ttsEnabled));
+      if (!state.ttsEnabled && "speechSynthesis" in window) window.speechSynthesis.cancel();
+    });
   }
 
   function showAuthErr(msg) {

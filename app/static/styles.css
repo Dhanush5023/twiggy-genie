@@ -133,6 +133,13 @@ body {
   cursor: pointer;
 }
 .chip:hover { border-color: var(--accent); color: var(--accent-dark); }
+.chip.accent { background: #fff1eb; border-color: var(--accent); color: var(--accent-dark); font-weight: 600; }
+.icon-btn { white-space: nowrap; font-size: 0.8rem; padding: 9px 10px; }
+.icon-btn.listening { background: var(--accent); color: #fff; }
+.msg.status-update .msg-body {
+  background: var(--ok-bg); color: var(--ok-text);
+  border: 1px solid #b9e6c9; font-size: 0.84rem;
+}
 
 .chat-input {
   display: flex;

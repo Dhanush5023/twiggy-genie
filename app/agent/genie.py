@@ -7,6 +7,7 @@ execute through InProcessMCPCaller against the real /mcp Streamable HTTP server.
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from typing import Any
 
@@ -18,6 +19,7 @@ from app.services.guardrails import (
     normalize_allergens,
     to_money,
 )
+from app.services.preferences import current_meal_slot
 
 _WORD_NUMBERS: dict[str, int] = {
     "one": 1,
@@ -89,6 +91,73 @@ _SWAP_RE = re.compile(
     r"\b(?:swap|replace|switch)\b(?:\s+(?:the\s+)?([a-z\s]+?))?\s+(?:for|with|to)\s+(.+)",
     re.I,
 )
+
+
+_HINGLISH_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b(?:bina|ke bina)\s+([a-z_\-\s]{2,18})", re.I), r"no \1"),
+    (re.compile(r"\b(\d+|ek|do|teen|chaar|char|paanch|panch)\s+kar\s+do\b", re.I), r"make it \1"),
+    (re.compile(r"\b(?:zyada\s+)?teekha\b|\bchatpata\b|\bmirchi\b", re.I), "spicy"),
+    (re.compile(r"\bkam\s+teekha\b|\bhalka\b|\bfika\b", re.I), "mild"),
+    (
+        re.compile(r"\b(?:rupaye|rupees|rs)\s*(\d+)\s*(?:ke\s+andar|se\s+kam|tak)\b", re.I),
+        r"under \1",
+    ),
+    (
+        re.compile(r"\b(\d+)\s*(?:rupaye|rupees|rs)?\s*(?:ke\s+andar|se\s+kam|tak)\b", re.I),
+        r"under \1",
+    ),
+    (
+        re.compile(r"\b(\d+)\s*min(?:ute|utes|s)?\s*(?:mein|me|ke\s+andar)\b", re.I),
+        r"in \1 minutes",
+    ),
+    (
+        re.compile(r"\bmera\s+order\s+(?:kaha|kahan)\s+hai\b|\border\s+status\s+batao\b", re.I),
+        "track my order",
+    ),
+    (re.compile(r"\border\s+cancel\s+karo\b", re.I), "cancel my order"),
+    (re.compile(r"\bmera\s+usual\b|\bpehle\s+jaisa\b", re.I), "my usual"),
+    (re.compile(r"\bkuch\s+(?:accha|achha|badiya|badhiya|khane\s+ko)\b", re.I), "something nice"),
+    (re.compile(r"\baaj\s+kya\s+khaye\b|\babhi\s+kya\s+mangwaye\b", re.I), "suggest for right now"),
+    (re.compile(r"\b(?:chai|nashta)\b", re.I), "snacks"),
+]
+
+_HINGLISH_WORD_NUMS = {
+    "ek": "1",
+    "do": "2",
+    "teen": "3",
+    "chaar": "4",
+    "char": "4",
+    "paanch": "5",
+    "panch": "5",
+}
+
+
+def normalize_hinglish(text: str, *, has_pending_confirmation: bool = False) -> tuple[str, bool]:
+    """Translate common Hinglish ordering phrases into canonical English constraints.
+
+    Returns (normalized_text, was_hinglish).
+    """
+    stripped = text.strip()
+    low = stripped.lower()
+    if has_pending_confirmation:
+        if re.match(r"^(haan|han|ha|haan\s+ji|theek\s+hai|kar\s+do|order\s+kar\s+do)[!.?]*$", low):
+            return "yes", True
+        if re.match(r"^(nahi|nahin|na|mat\s+karo|ruko|rehne\s+do)[!.?]*$", low):
+            return "no", True
+
+    normalized = stripped
+    changed = False
+    for pattern, repl in _HINGLISH_REPLACEMENTS:
+        updated = pattern.sub(repl, normalized)
+        if updated != normalized:
+            normalized = updated
+            changed = True
+    for h_word, digit in _HINGLISH_WORD_NUMS.items():
+        updated = re.sub(rf"\bmake it {h_word}\b", f"make it {digit}", normalized, flags=re.I)
+        if updated != normalized:
+            normalized = updated
+            changed = True
+    return normalized, changed
 
 
 def _extract_quantity(text: str) -> int | None:
@@ -250,9 +319,23 @@ def _format_cart_preview(preview: dict[str, Any]) -> str:
 class GenieAgent:
     """Stateless orchestrator driven by persisted session state and real MCP tool calls."""
 
-    def __init__(self, mcp_caller: InProcessMCPCaller) -> None:
+    def __init__(
+        self,
+        mcp_caller: InProcessMCPCaller,
+        *,
+        usual_order: dict[str, Any] | None = None,
+        on_tool_trace: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    ) -> None:
         self._mcp = mcp_caller
         self._settings = get_settings()
+        self._usual_order = usual_order
+        self._on_tool_trace = on_tool_trace
+
+    async def _call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        res = await self._mcp.call_tool(name, arguments)
+        if self._on_tool_trace is not None and self._mcp.trace:
+            await self._on_tool_trace(self._mcp.trace[-1])
+        return res
 
     async def handle_message(
         self,
@@ -261,15 +344,19 @@ class GenieAgent:
         message: str,
         session_state: dict[str, Any],
     ) -> dict[str, Any]:
-        text = message.strip()
-        low = text.lower()
         state = dict(session_state or {})
         pending: dict[str, Any] | None = state.get("pending_confirmation")
+        text, used_hinglish = normalize_hinglish(
+            message, has_pending_confirmation=pending is not None
+        )
+        low = text.lower()
+        if used_hinglish:
+            state["language"] = "hinglish"
 
         # 1. Explicit approval / rejection when a confirmation preview is pending
         if pending and _NEGATIVE_RE.match(text):
             state["pending_confirmation"] = None
-            cart_res = await self._mcp.call_tool("view_cart")
+            cart_res = await self._call_tool("view_cart")
             return {
                 "reply": (
                     "No problem — I cancelled that confirmation prompt and did NOT place "
@@ -290,7 +377,7 @@ class GenieAgent:
                 pending = dict(pending)
                 pending["high_value_prompted"] = True
                 state["pending_confirmation"] = pending
-                cart_res = await self._mcp.call_tool("view_cart")
+                cart_res = await self._call_tool("view_cart")
                 return {
                     "reply": (
                         f"Your order total is **₹{pending['total']}**, which is above ₹2,000. "
@@ -308,7 +395,7 @@ class GenieAgent:
                 pending.get("requires_high_value_confirmation")
                 and pending.get("high_value_prompted")
             )
-            place_res = await self._mcp.call_tool(
+            place_res = await self._call_tool(
                 "place_order",
                 {
                     "confirmation_id": pending["confirmation_id"],
@@ -316,7 +403,7 @@ class GenieAgent:
                 },
             )
             state["pending_confirmation"] = None
-            cart_res = await self._mcp.call_tool("view_cart")
+            cart_res = await self._call_tool("view_cart")
             if place_res.ok:
                 order = place_res.data
                 state["last_order_id"] = order["order_id"]
@@ -346,7 +433,7 @@ class GenieAgent:
 
         # 2. Affirmative with no pending preview
         if not pending and _AFFIRMATIVE_RE.match(text):
-            cart_res = await self._mcp.call_tool("view_cart")
+            cart_res = await self._call_tool("view_cart")
             return {
                 "reply": (
                     "There isn't a pending order preview to confirm yet. Tell me what you'd "
@@ -359,11 +446,138 @@ class GenieAgent:
                 "tool_trace": self._mcp.trace,
             }
 
+        # 2b. G2 Preference memory ("order my usual" / "repeat last order")
+        if any(
+            p in low
+            for p in ("my usual", "the usual", "repeat last order", "same as last time")
+        ):
+            if not self._usual_order:
+                cart_res = await self._call_tool("view_cart")
+                return {
+                    "reply": (
+                        "You don't have a past completed order yet to repeat as your usual. "
+                        "Tell me what cuisine or dish you're craving!"
+                    ),
+                    "state": state,
+                    "cart": cart_res.data if cart_res.ok else {},
+                    "pending_confirmation": pending,
+                    "active_order": None,
+                    "tool_trace": self._mcp.trace,
+                }
+            usual = self._usual_order
+            menu_res = await self._call_tool(
+                "get_menu",
+                {
+                    "restaurant_id": usual["restaurant_id"],
+                    "respect_user_restrictions": True,
+                },
+            )
+            if not menu_res.ok:
+                cart_res = await self._call_tool("view_cart")
+                return {
+                    "reply": (
+                        f"Your usual restaurant (**{usual['restaurant_name']}**) is "
+                        "currently unavailable."
+                    ),
+                    "state": state,
+                    "cart": cart_res.data if cart_res.ok else {},
+                    "pending_confirmation": pending,
+                    "active_order": None,
+                    "tool_trace": self._mcp.trace,
+                }
+            rest = menu_res.data["restaurant"]
+            if not rest["is_open"]:
+                cart_res = await self._call_tool("view_cart")
+                return {
+                    "reply": (
+                        f"Your usual restaurant (**{rest['name']}**) is currently closed "
+                        "right now. Want me to suggest an open alternative?"
+                    ),
+                    "state": state,
+                    "cart": cart_res.data if cart_res.ok else {},
+                    "pending_confirmation": pending,
+                    "active_order": None,
+                    "tool_trace": self._mcp.trace,
+                }
+            matching = next(
+                (d for d in menu_res.data["dishes"] if d["id"] == usual["dish_id"]),
+                None,
+            )
+            if not matching:
+                cart_res = await self._call_tool("view_cart")
+                return {
+                    "reply": (
+                        f"Your previous dish (**{usual['dish_name']}**) is no longer "
+                        "allowed under your current diet/allergen profile. Pick another dish?"
+                    ),
+                    "state": state,
+                    "cart": cart_res.data if cart_res.ok else {},
+                    "pending_confirmation": pending,
+                    "active_order": None,
+                    "tool_trace": self._mcp.trace,
+                }
+            return await self._add_and_preview(
+                chosen=matching,
+                quantity=usual["suggested_quantity"],
+                state=state,
+                intro=(
+                    f"Welcome back! Pulling up **your usual** from **{rest['name']}**: "
+                    f"**{usual['suggested_quantity']}x {matching['name']}** "
+                    f"(ordered {usual['times_ordered']} time(s) previously)."
+                ),
+            )
+
+        # 2c. Bonus: Time-of-day suggestion (IST)
+        if any(
+            p in low
+            for p in (
+                "suggest for right now",
+                "what should i eat right now",
+                "suggest something for now",
+                "right now suggestion",
+            )
+        ):
+            slot = current_meal_slot()
+            sr = await self._call_tool(
+                "search_restaurants",
+                {
+                    "city": user.default_city,
+                    "cuisine": slot["cuisines"][0],
+                    "max_spice_level": slot["max_spice_level"],
+                    "open_only": True,
+                    "limit": 3,
+                },
+            )
+            rows = sr.data.get("restaurants") or [] if sr.ok else []
+            if not rows:
+                sr = await self._call_tool(
+                    "search_restaurants",
+                    {"city": user.default_city, "open_only": True, "limit": 3},
+                )
+                rows = sr.data.get("restaurants") or [] if sr.ok else []
+            cart_res = await self._call_tool("view_cart")
+            names = ", ".join(
+                f"**{r['name']}** ({r['cuisine']}, ~{r['estimated_eta_minutes']} min)"
+                for r in rows
+            )
+            return {
+                "reply": (
+                    f"It's **{slot['label']}** time ({slot['ist_time']}) in "
+                    f"{user.default_city}! Top safe open picks for your **{user.diet}** profile: "
+                    f"{names or 'none available right now'}. Say a restaurant ID or dish!"
+                ),
+                "state": state,
+                "cart": cart_res.data if cart_res.ok else {},
+                "pending_confirmation": pending,
+                "active_order": None,
+                "tool_trace": self._mcp.trace,
+            }
+
         # 3. Order tracking
         if any(p in low for p in ("track", "where is my order", "order status")):
             oid_match = _ORDER_ID_RE.search(text)
             oid = oid_match.group(1) if oid_match else state.get("last_order_id")
-            cart_res = await self._mcp.call_tool("view_cart")
+            cart_res = await self._call_tool("view_cart")
             if not oid:
                 return {
                     "reply": "Which order ID would you like me to track (for example, `ORD-...`)?",
@@ -373,7 +587,7 @@ class GenieAgent:
                     "active_order": None,
                     "tool_trace": self._mcp.trace,
                 }
-            track_res = await self._mcp.call_tool("track_order", {"order_id": oid})
+            track_res = await self._call_tool("track_order", {"order_id": oid})
             if not track_res.ok:
                 return {
                     "reply": f"Unable to track order `{oid}`: {track_res.data.get('message')}",
@@ -401,7 +615,7 @@ class GenieAgent:
         if "cancel" in low and "order" in low:
             oid_match = _ORDER_ID_RE.search(text)
             oid = oid_match.group(1) if oid_match else state.get("last_order_id")
-            cart_res = await self._mcp.call_tool("view_cart")
+            cart_res = await self._call_tool("view_cart")
             if not oid:
                 return {
                     "reply": "Which order ID should I cancel?",
@@ -411,7 +625,7 @@ class GenieAgent:
                     "active_order": None,
                     "tool_trace": self._mcp.trace,
                 }
-            cancel_res = await self._mcp.call_tool(
+            cancel_res = await self._call_tool(
                 "cancel_order", {"order_id": oid, "reason": "Cancelled via Genie chat"}
             )
             if not cancel_res.ok:
@@ -442,7 +656,7 @@ class GenieAgent:
             "what's in my cart",
         )
         if any(p in low for p in cart_phrases):
-            cart_res = await self._mcp.call_tool("view_cart")
+            cart_res = await self._call_tool("view_cart")
             cart = cart_res.data if cart_res.ok else {}
             if not cart.get("items"):
                 reply = "Your cart is currently empty. Tell me what you're craving!"
@@ -467,8 +681,8 @@ class GenieAgent:
 
         # 6. Preview / checkout (never places order without explicit confirmation)
         if any(p in low for p in ("preview order", "checkout", "place order", "place my order")):
-            prev_res = await self._mcp.call_tool("preview_order")
-            cart_res = await self._mcp.call_tool("view_cart")
+            prev_res = await self._call_tool("preview_order")
+            cart_res = await self._call_tool("view_cart")
             if not prev_res.ok:
                 return {
                     "reply": prev_res.data.get("message", "Your cart is empty."),
@@ -502,7 +716,7 @@ class GenieAgent:
         if make_it_match:
             raw_qty = make_it_match.group(1).lower()
             target_qty = int(raw_qty) if raw_qty.isdigit() else _WORD_NUMBERS.get(raw_qty, 2)
-            cart_res = await self._mcp.call_tool("view_cart")
+            cart_res = await self._call_tool("view_cart")
             cart = cart_res.data if cart_res.ok else {}
             items = cart.get("items") or []
             if not items:
@@ -525,13 +739,13 @@ class GenieAgent:
             other_items = [i for i in items if i["dish_id"] != target_item["dish_id"]]
             if target_qty > target_item["quantity"]:
                 delta = target_qty - target_item["quantity"]
-                upd = await self._mcp.call_tool(
+                upd = await self._call_tool(
                     "add_to_cart",
                     {"dish_id": target_item["dish_id"], "quantity": delta},
                 )
             else:
                 # Rebuild via MCP add_to_cart(replace_cart=True) to stay strictly on MCP tools
-                upd = await self._mcp.call_tool(
+                upd = await self._call_tool(
                     "add_to_cart",
                     {
                         "dish_id": target_item["dish_id"],
@@ -540,7 +754,7 @@ class GenieAgent:
                     },
                 )
                 for other in other_items:
-                    upd = await self._mcp.call_tool(
+                    upd = await self._call_tool(
                         "add_to_cart",
                         {"dish_id": other["dish_id"], "quantity": other["quantity"]},
                     )
@@ -553,7 +767,7 @@ class GenieAgent:
                     "active_order": None,
                     "tool_trace": self._mcp.trace,
                 }
-            prev_res = await self._mcp.call_tool("preview_order")
+            prev_res = await self._call_tool("preview_order")
             if prev_res.ok:
                 preview = prev_res.data
                 pending_new = {
@@ -592,7 +806,7 @@ class GenieAgent:
         if swap_match:
             old_term = (swap_match.group(1) or "").strip().lower()
             new_desc = swap_match.group(2).strip().lower()
-            cart_res = await self._mcp.call_tool("view_cart")
+            cart_res = await self._call_tool("view_cart")
             cart = cart_res.data if cart_res.ok else {}
             items = cart.get("items") or []
             if not items:
@@ -629,7 +843,7 @@ class GenieAgent:
             if dish_query:
                 menu_args["query"] = dish_query
 
-            menu_res = await self._mcp.call_tool("get_menu", menu_args)
+            menu_res = await self._call_tool("get_menu", menu_args)
             candidates = [
                 d
                 for d in (menu_res.data.get("dishes") or [])
@@ -651,7 +865,7 @@ class GenieAgent:
                 }
             replacement = candidates[0]
             keep = [i for i in items if i["dish_id"] != old_item["dish_id"]]
-            upd = await self._mcp.call_tool(
+            upd = await self._call_tool(
                 "add_to_cart",
                 {
                     "dish_id": replacement["id"],
@@ -660,12 +874,12 @@ class GenieAgent:
                 },
             )
             for other in keep:
-                upd = await self._mcp.call_tool(
+                upd = await self._call_tool(
                     "add_to_cart",
                     {"dish_id": other["dish_id"], "quantity": other["quantity"]},
                 )
             state["last_dish_id"] = replacement["id"]
-            prev_res = await self._mcp.call_tool("preview_order")
+            prev_res = await self._call_tool("preview_order")
             pending_new = None
             reply = (
                 f"Swapped **{old_item['name']}** (spice {old_item['spice_level']}) for "
@@ -697,7 +911,7 @@ class GenieAgent:
 
         # 9. Ambiguous requests -> ONE concise clarifying question
         if _is_ambiguous(text):
-            cart_res = await self._mcp.call_tool("view_cart")
+            cart_res = await self._call_tool("view_cart")
             return {
                 "reply": (
                     "What cuisine or dish are you in the mood for, and do you have a budget "
@@ -751,7 +965,7 @@ class GenieAgent:
             target_rest: dict[str, Any] | None = None
             if requested_rest_id_match:
                 rid = requested_rest_id_match.group(1).upper()
-                menu_res = await self._mcp.call_tool(
+                menu_res = await self._call_tool(
                     "get_menu",
                     {
                         "restaurant_id": rid,
@@ -765,7 +979,7 @@ class GenieAgent:
                     },
                 )
                 if not menu_res.ok:
-                    cart_res = await self._mcp.call_tool("view_cart")
+                    cart_res = await self._call_tool("view_cart")
                     return {
                         "reply": f"I couldn't find restaurant `{rid}`.",
                         "state": state,
@@ -778,7 +992,7 @@ class GenieAgent:
                 dishes = menu_res.data["dishes"]
             else:
                 assert requested_rest_name is not None
-                sr = await self._mcp.call_tool(
+                sr = await self._call_tool(
                     "search_restaurants",
                     {
                         "query": requested_rest_name,
@@ -796,7 +1010,7 @@ class GenieAgent:
                     if req_low == r["name"].lower() or req_low in r["name"].lower()
                 ]
                 if not exact_or_name_matches:
-                    cart_res = await self._mcp.call_tool("view_cart")
+                    cart_res = await self._call_tool("view_cart")
                     return {
                         "reply": (
                             f"I couldn't find a restaurant named **{requested_rest_name}** "
@@ -812,7 +1026,7 @@ class GenieAgent:
                     }
                 target_rest = exact_or_name_matches[0]
                 if not target_rest["is_open"]:
-                    cart_res = await self._mcp.call_tool("view_cart")
+                    cart_res = await self._call_tool("view_cart")
                     return {
                         "reply": (
                             f"**{target_rest['name']}** ({target_rest['id']}) is currently "
@@ -825,7 +1039,7 @@ class GenieAgent:
                         "active_order": None,
                         "tool_trace": self._mcp.trace,
                     }
-                menu_res = await self._mcp.call_tool(
+                menu_res = await self._call_tool(
                     "get_menu",
                     {
                         "restaurant_id": target_rest["id"],
@@ -841,7 +1055,7 @@ class GenieAgent:
                 dishes = menu_res.data.get("dishes") or [] if menu_res.ok else []
 
             if not target_rest["is_open"]:
-                cart_res = await self._mcp.call_tool("view_cart")
+                cart_res = await self._call_tool("view_cart")
                 return {
                     "reply": (
                         f"**{target_rest['name']}** ({target_rest['id']}) is currently closed "
@@ -854,7 +1068,7 @@ class GenieAgent:
                     "tool_trace": self._mcp.trace,
                 }
             if not dishes:
-                cart_res = await self._mcp.call_tool("view_cart")
+                cart_res = await self._call_tool("view_cart")
                 return {
                     "reply": (
                         f"I couldn't find any dishes at **{target_rest['name']}** that satisfy "
@@ -900,7 +1114,7 @@ class GenieAgent:
         if "jain" in low:
             search_args["diet"] = "jain"
 
-        sr = await self._mcp.call_tool("search_restaurants", search_args)
+        sr = await self._call_tool("search_restaurants", search_args)
         restaurants = sr.data.get("restaurants") or [] if sr.ok else []
 
         # Distinguish genuine catalog unavailability in city vs safety/constraint refusal
@@ -920,7 +1134,7 @@ class GenieAgent:
                     diag_args["cuisine"] = cuisine
                 elif dish_query:
                     diag_args["query"] = dish_query
-                diag_res = await self._mcp.call_tool("search_restaurants", diag_args)
+                diag_res = await self._call_tool("search_restaurants", diag_args)
                 diag_rows = diag_res.data.get("restaurants") or [] if diag_res.ok else []
                 unfiltered_in_city = [r for r in diag_rows if r.get("is_open")]
                 closed_match_in_city = [r for r in diag_rows if not r.get("is_open")]
@@ -933,10 +1147,10 @@ class GenieAgent:
                 "max_eta_minutes": max_eta,
                 "limit": 3,
             }
-            alt_res = await self._mcp.call_tool("search_restaurants", alt_args)
+            alt_res = await self._call_tool("search_restaurants", alt_args)
             alts = alt_res.data.get("restaurants") or [] if alt_res.ok else []
             if not alts and (dish_max_price is not None or max_eta is not None):
-                fallback_res = await self._mcp.call_tool(
+                fallback_res = await self._call_tool(
                     "search_restaurants",
                     {
                         "city": user.default_city,
@@ -982,7 +1196,7 @@ class GenieAgent:
                     f"{allergen_note} and requested constraints — no compliant dish was added "
                     f"to your cart.{alt_text}"
                 )
-            cart_res = await self._mcp.call_tool("view_cart")
+            cart_res = await self._call_tool("view_cart")
             return {
                 "reply": reply_text,
                 "state": state,
@@ -1004,14 +1218,14 @@ class GenieAgent:
             "max_eta_minutes": max_eta,
             "respect_user_restrictions": True,
         }
-        menu_res = await self._mcp.call_tool("get_menu", menu_args)
+        menu_res = await self._call_tool("get_menu", menu_args)
         dishes = menu_res.data.get("dishes") or [] if menu_res.ok else []
         if not dishes and cuisine and dish_query:
             menu_args["query"] = None
-            menu_res = await self._mcp.call_tool("get_menu", menu_args)
+            menu_res = await self._call_tool("get_menu", menu_args)
             dishes = menu_res.data.get("dishes") or [] if menu_res.ok else []
         if not dishes:
-            cart_res = await self._mcp.call_tool("view_cart")
+            cart_res = await self._call_tool("view_cart")
             return {
                 "reply": (
                     f"I couldn't find a compliant dish under your constraints in "
@@ -1048,12 +1262,12 @@ class GenieAgent:
         state: dict[str, Any],
         intro: str,
     ) -> dict[str, Any]:
-        add_res = await self._mcp.call_tool(
+        add_res = await self._call_tool(
             "add_to_cart",
             {"dish_id": chosen["id"], "quantity": quantity, "replace_cart": True},
         )
         if not add_res.ok:
-            cart_res = await self._mcp.call_tool("view_cart")
+            cart_res = await self._call_tool("view_cart")
             return {
                 "reply": (
                     f"Blocked by safety guardrails: {add_res.data.get('message')}"
@@ -1066,7 +1280,7 @@ class GenieAgent:
             }
 
         state["last_dish_id"] = chosen["id"]
-        prev_res = await self._mcp.call_tool("preview_order")
+        prev_res = await self._call_tool("preview_order")
         if not prev_res.ok:
             return {
                 "reply": f"{intro}\n\nCould not generate preview: {prev_res.data.get('message')}",

@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -58,6 +60,7 @@ from app.security import (
 from app.services import cart as cart_service
 from app.services import catalog as catalog_service
 from app.services import orders as order_service
+from app.services import preferences as preferences_service
 from app.services.errors import DomainError
 from app.services.geo import canonicalize_city, default_coords_for_city
 from app.services.guardrails import to_money
@@ -577,7 +580,8 @@ def create_app() -> FastAPI:
         db.commit()
 
         mcp_caller = InProcessMCPCaller(app, bearer_token=raw_token)
-        agent = GenieAgent(mcp_caller)
+        usual_order = preferences_service.get_user_usual(db, user)
+        agent = GenieAgent(mcp_caller, usual_order=usual_order)
         outcome = await agent.handle_message(
             user=user,
             message=payload.message,
@@ -607,6 +611,195 @@ def create_app() -> FastAPI:
         )
 
     # ------------------------------------------------------------------
+    # G1: SSE Streaming Chat with live MCP tool-call trace
+    # ------------------------------------------------------------------
+    def _sse_frame(event: str, data: dict[str, Any]) -> str:
+        return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    @app.post("/api/chat/stream", tags=["chat"])
+    async def chat_stream_with_genie(
+        payload: ChatRequest,
+        request: Request,
+        auth: tuple[User, ApiToken] = Depends(get_current_auth),
+        db: Session = Depends(get_db),
+    ) -> StreamingResponse:
+        from app.db import get_session_factory
+
+        user, _ = auth
+        raw_token = extract_bearer_token(request.headers.get("authorization")) or ""
+
+        if payload.session_id:
+            session = db.execute(
+                select(ChatSession).where(
+                    ChatSession.id == payload.session_id,
+                    ChatSession.user_id == user.id,
+                )
+            ).scalar_one_or_none()
+            if session is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail={"code": "SESSION_NOT_FOUND", "message": "Chat session not found."},
+                )
+        else:
+            session = ChatSession(id=new_id("chat"), user_id=user.id, state={})
+            db.add(session)
+            db.flush()
+
+        session_id = session.id
+        prior_state = dict(session.state or {})
+        usual_order = preferences_service.get_user_usual(db, user)
+        db.add(
+            ChatMessage(
+                id=new_id("msg"),
+                session_id=session_id,
+                role="user",
+                content=payload.message,
+                tool_trace=[],
+            )
+        )
+        db.commit()
+
+        async def event_generator() -> AsyncIterator[str]:
+            queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+
+            async def _on_trace(entry: dict[str, Any]) -> None:
+                await queue.put(("tool_call", entry))
+
+            async def _run_agent() -> dict[str, Any]:
+                try:
+                    mcp_caller = InProcessMCPCaller(app, bearer_token=raw_token)
+                    agent = GenieAgent(
+                        mcp_caller,
+                        usual_order=usual_order,
+                        on_tool_trace=_on_trace,
+                    )
+                    return await agent.handle_message(
+                        user=user,
+                        message=payload.message,
+                        session_state=prior_state,
+                    )
+                finally:
+                    await queue.put(None)
+
+            task = asyncio.create_task(_run_agent())
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                ev_name, ev_data = item
+                yield _sse_frame(ev_name, ev_data)
+
+            outcome = await task
+
+            reply_text = outcome["reply"]
+            words = reply_text.split(" ")
+            chunk_size = 3
+            for i in range(0, len(words), chunk_size):
+                piece = " ".join(words[i : i + chunk_size])
+                if i + chunk_size < len(words):
+                    piece += " "
+                yield _sse_frame("token", {"delta": piece})
+                await asyncio.sleep(0.015)
+
+            with get_session_factory()() as save_db:
+                sess_row = save_db.get(ChatSession, session_id)
+                if sess_row is not None:
+                    sess_row.state = outcome["state"]
+                save_db.add(
+                    ChatMessage(
+                        id=new_id("msg"),
+                        session_id=session_id,
+                        role="assistant",
+                        content=reply_text,
+                        tool_trace=outcome["tool_trace"],
+                    )
+                )
+                save_db.commit()
+
+            yield _sse_frame(
+                "done",
+                {
+                    "session_id": session_id,
+                    "reply": reply_text,
+                    "tool_trace": outcome["tool_trace"],
+                    "cart": outcome["cart"],
+                    "pending_confirmation": outcome["pending_confirmation"],
+                    "active_order": outcome["active_order"],
+                    "mode": "deterministic",
+                },
+            )
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # ------------------------------------------------------------------
+    # G2: Preference Memory ("your usual") & Bonus: Time-of-day suggestions
+    # ------------------------------------------------------------------
+    @app.get("/api/preferences/usual", tags=["preferences"])
+    def get_usual_preference(
+        user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        usual = preferences_service.get_user_usual(db, user)
+        return {"has_usual": usual is not None, "usual": usual}
+
+    @app.get("/api/suggestions", tags=["preferences"])
+    def get_suggestions(
+        user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        return preferences_service.get_time_of_day_suggestions(db, user)
+
+    # ------------------------------------------------------------------
+    # G3: Live Order Tracking SSE (Bearer header auth — never query string)
+    # ------------------------------------------------------------------
+    @app.get("/api/orders/{order_id}/events", tags=["orders"])
+    async def stream_order_events(
+        order_id: str,
+        request: Request,
+        user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> StreamingResponse:
+        from app.db import get_session_factory
+
+        initial = order_service.track_order(db, user, order_id=order_id)
+
+        async def order_event_gen() -> AsyncIterator[str]:
+            last_status = initial["status"]
+            yield _sse_frame("order_status", initial)
+            if last_status in ("DELIVERED", "CANCELLED"):
+                return
+
+            for _ in range(45):  # max ~90s stream per connection
+                if await request.is_disconnected():
+                    return
+                await asyncio.sleep(2.0)
+                with get_session_factory()() as poll_db:
+                    current_user = poll_db.get(User, user.id)
+                    if current_user is None:
+                        return
+                    try:
+                        updated = order_service.track_order(
+                            poll_db, current_user, order_id=order_id
+                        )
+                    except DomainError:
+                        return
+                if updated["status"] != last_status:
+                    last_status = updated["status"]
+                    yield _sse_frame("order_status", updated)
+                if last_status in ("DELIVERED", "CANCELLED"):
+                    return
+
+        return StreamingResponse(
+            order_event_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # ------------------------------------------------------------------
     # Static Responsive Web Chat UI
     # ------------------------------------------------------------------
     if STATIC_DIR.is_dir():
@@ -615,6 +808,10 @@ def create_app() -> FastAPI:
         @app.get("/", include_in_schema=False)
         def serve_index() -> FileResponse:
             return FileResponse(STATIC_DIR / "index.html")
+
+        @app.head("/", include_in_schema=False)
+        def head_index() -> Response:
+            return Response(status_code=status.HTTP_200_OK)
 
     return app
 
