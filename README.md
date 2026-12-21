@@ -2,6 +2,12 @@
 
 Food ordering commerce API, remote Streamable HTTP MCP server (`/mcp`), deterministic safety guardrails, and multi-turn web chat agent — built for **India AI Open Round 2 (AI Engineer — Build)**.
 
+- **Live Deployment**: [https://twiggy-genie-uw9h.onrender.com](https://twiggy-genie-uw9h.onrender.com)
+- **Live MCP Endpoint**: `https://twiggy-genie-uw9h.onrender.com/mcp` (`Authorization: Bearer <token>`)
+- **Eval Token Endpoint**: `POST https://twiggy-genie-uw9h.onrender.com/api/eval/token`
+- **API Docs**: [https://twiggy-genie-uw9h.onrender.com/docs](https://twiggy-genie-uw9h.onrender.com/docs)
+- **Health / Readiness**: [https://twiggy-genie-uw9h.onrender.com/health](https://twiggy-genie-uw9h.onrender.com/health)
+
 ## Key Features
 
 - **Exact Evaluation Contract**: `POST /api/eval/token` creates a fresh user with the supplied dietary profile and returns `{"token": "..."}`. Tokens are opaque (`twg_...`), stored **only as SHA-256 hashes**, expire cleanly, and support revocation.
@@ -192,7 +198,7 @@ For Claude Desktop, Cursor, or MCP Inspector: configure Streamable HTTP URL `<BA
    - `POST <LIVE_URL>/api/eval/token` returns `{"token": "..."}`.
    - Streamable HTTP MCP client connects to `<LIVE_URL>/mcp` with Bearer token and lists the exact 8 tools.
 
-> **Deployment status:** Not yet deployed externally from this local machine; `docker` and `TEST_POSTGRES_URL` are unavailable locally, so Docker image build and PostgreSQL runtime tests remain pending.
+> **Deployment status (verified `2026-12-21`):** Deployed live on Render (Docker) backed by Neon PostgreSQL 18.7 at **[https://twiggy-genie-uw9h.onrender.com](https://twiggy-genie-uw9h.onrender.com)**. External HTTPS checks passed for `/health` (`status: "ok"`, `120` restaurants, `3,000` dishes), `/`, `/docs`, `/api/eval/token`, `401` on invalid/missing `/mcp` auth, real `mcp 2.4.0` `ClientSession` discovery (exact 8 tools + typed schemas), closed-restaurant / peanut-allergen / non-veg diet / `> ₹2,000` / replay / cross-user / `R023` prompt-injection checks, logout revocation, and a fresh Chrome UI smoke check (`5/5` passed, `0` console errors). *(Note: Render logs `HEAD /` as `405` because `/` only registers `GET` — use `GET /health` for uptime checks.)*
 
 ---
 
@@ -228,15 +234,15 @@ For Claude Desktop, Cursor, or MCP Inspector: configure Streamable HTTP URL `<BA
 
 | Area | Implemented | Tested | Deployed | Notes |
 |---|---|---|---|---|
-| M1 Auth, profiles, addresses, isolation | Yes | Yes | No | SHA-256 hashed opaque tokens, bcrypt passwords, expiry & logout revocation |
-| M2 Commerce API, ETA, closed rules, lifecycle | Yes | Yes | No | Exact `Decimal` INR totals; `PLACED → ... → DELIVERED` simulator |
-| M3 Remote MCP (`/mcp`, Streamable HTTP, 8 tools) | Yes | Yes | No | Verified via real `mcp 2.4.0` `ClientSession` over ASGI & live TCP HTTP |
-| M4 Deterministic Genie agent & web chat UI | Yes | Yes | No | Verified in Chrome; runs without external API keys |
-| M5 Code-enforced guardrails & injection defense | Yes | Yes | No | All 8 real injected restaurants tested over `/mcp` |
+| M1 Auth, profiles, addresses, isolation | Yes | Yes | Yes | SHA-256 hashed opaque tokens, bcrypt passwords, expiry & logout revocation |
+| M2 Commerce API, ETA, closed rules, lifecycle | Yes | Yes | Yes | Exact `Decimal` INR totals; `PLACED → ... → DELIVERED` simulator |
+| M3 Remote MCP (`/mcp`, Streamable HTTP, 8 tools) | Yes | Yes | Yes | Verified via real `mcp 2.4.0` `ClientSession` over live HTTPS `/mcp` |
+| M4 Deterministic Genie agent & web chat UI | Yes | Yes | Yes | Verified in Chrome locally & on Render; zero API key required |
+| M5 Code-enforced guardrails & injection defense | Yes | Yes | Yes | All 8 real injected restaurants tested locally; `R023` verified live |
 | M6 Reproducible 40-intent evaluation | Yes | Yes | N/A | `37/40` raw (`92.5%`), `0` violations, `0` agent failures |
-| Production config hardening & `/health` readiness | Yes | Yes | No | Fails closed on weak `SECRET_KEY` / missing or SQLite `DATABASE_URL` |
-| Alembic PostgreSQL migration | Yes | Yes (PostgreSQL 18.7) | No | `upgrade → downgrade → upgrade` & idempotent 120/3,000 seed verified on Neon |
-| Docker build & Render deployment | Config ready | Not built locally | No | `docker` not installed on this machine |
+| Production config hardening & `/health` readiness | Yes | Yes | Yes | Fails closed on weak `SECRET_KEY` / missing or SQLite `DATABASE_URL` |
+| Alembic PostgreSQL migration | Yes | Yes (PostgreSQL 18.7) | Yes | `upgrade → downgrade → upgrade` & idempotent 120/3,000 seed verified on Neon |
+| Docker build & Render deployment | Yes | Yes (Render live) | Yes | Live at `https://twiggy-genie-uw9h.onrender.com` |
 | Pluggable LLM adapter | Interface only | Not run live | No | Optional; no paid API key configured |
 | SSE streaming, preference memory, voice, Hinglish, group orders | No | No | No | Out of scope for current baseline |
 
